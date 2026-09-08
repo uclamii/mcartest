@@ -23,6 +23,11 @@ import pandas as pd
 from math import pow
 from scipy.stats import chi2, ttest_ind
 
+try:
+    from tqdm.auto import tqdm
+except ImportError:
+    tqdm = None
+
 ################################## Helpers #####################################
 
 
@@ -42,7 +47,7 @@ def _cohens_d(a: pd.Series, b: pd.Series) -> float:
     pooled = np.sqrt(((n1 - 1) * s1**2 + (n2 - 1) * s2**2) / (n1 + n2 - 2))
     if pooled == 0:
         return np.nan
-    return abs((a.mean() - b.mean()) / pooled)   
+    return abs((a.mean() - b.mean()) / pooled)
 
 
 def _effect_label(
@@ -74,6 +79,15 @@ def _elementwise(df, func):
         return df.map(func)  # pandas >= 2.1
     except AttributeError:
         return df.applymap(func)  # pandas < 2.1
+
+
+def _maybe_tqdm(iterable, enabled, **kwargs):
+    """Wrap ``iterable`` in a tqdm bar when ``enabled``, otherwise pass through."""
+    if not enabled:
+        return iterable
+    if tqdm is None:
+        raise ImportError("progress=True requires tqdm: pip install tqdm")
+    return tqdm(iterable, **kwargs)
 
 
 ################################################################################
@@ -117,21 +131,22 @@ class MCARTest:
     0.17365464213775494
     """
 
-    def __init__(self, method: str = "little"):
+    def __init__(self, method: str = "little", progress: bool = False):
         self.method = method
+        self.progress = progress
 
     def __call__(self, data: Matrix) -> float:
         if self.method == "little":
-            return self.little_mcar_test(data)
+            return self.little_mcar_test(data, progress=self.progress)
         elif self.method == "ttest":
-            return self.mcar_t_tests(data)
+            return self.mcar_t_tests(data, progress=self.progress)
         else:
             error(
                 f"Chose {self.method} as test method, which is not supported. Please choose from [little, ttest]."
             )
 
     @staticmethod
-    def little_mcar_test(X: Matrix, return_stats: bool = False):
+    def little_mcar_test(X: Matrix, return_stats: bool = False, progress: bool = False):
         """
         Implementation of Little's MCAR test
 
@@ -186,7 +201,9 @@ class MCARTest:
         # calculate statistic and df
         pj = 0
         d2 = 0
-        for i in range(n_pat):
+        for i in _maybe_tqdm(
+            range(n_pat), progress, desc="MCAR patterns", total=n_pat, leave=False
+        ):
             dataset_temp = dataset.loc[dataset["mdp"] == i, vars]
             select_vars = ~dataset_temp.isnull().any()
             pj += np.sum(select_vars)
@@ -225,6 +242,7 @@ class MCARTest:
         label_both=False,
         effect_if_not_mcar=False,
         alpha=0.05,
+        progress=False,
     ):
         """
         Performs t-tests for MCAR for each pair of features.
@@ -268,6 +286,9 @@ class MCARTest:
         alpha : float, default : 0.05
             Significance threshold used by the label modes and
             `effect_if_not_mcar`.
+        progress : bool, default : False
+            If True, display a tqdm progress bar over the feature pairs.
+            Requires the optional `tqdm` dependency.
 
         Returns
         -------
@@ -291,7 +312,7 @@ class MCARTest:
         dataset = dataset.select_dtypes(include="number")
         vars = dataset.dtypes.index.values
         mcar_matrix = pd.DataFrame(
-            data=np.zeros(shape=(dataset.shape[1], dataset.shape[1])),
+            data=np.full(shape=(dataset.shape[1], dataset.shape[1]), fill_value=np.nan),
             columns=vars,
             index=vars,
         )
@@ -301,14 +322,16 @@ class MCARTest:
             index=vars,
         )
 
-        for var in vars:
-            for tvar in vars:
-                part_one = dataset.loc[dataset[var].isnull(), tvar].dropna()
-                part_two = dataset.loc[~dataset[var].isnull(), tvar].dropna()
-                mcar_matrix.loc[var, tvar] = ttest_ind(
-                    part_one, part_two, equal_var=False
-                ).pvalue
-                effect_matrix.loc[var, tvar] = _cohens_d(part_one, part_two)
+        pairs = [(v, t) for v in vars for t in vars if v != t]
+        for var, tvar in _maybe_tqdm(
+            pairs, progress, desc="MCAR t-tests", total=len(pairs), leave=False
+        ):
+            part_one = dataset.loc[dataset[var].isnull(), tvar].dropna()
+            part_two = dataset.loc[~dataset[var].isnull(), tvar].dropna()
+            mcar_matrix.loc[var, tvar] = ttest_ind(
+                part_one, part_two, equal_var=False
+            ).pvalue
+            effect_matrix.loc[var, tvar] = _cohens_d(part_one, part_two)
 
         pvalues = mcar_matrix[mcar_matrix.notnull()]
 
