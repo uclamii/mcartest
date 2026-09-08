@@ -29,6 +29,7 @@ The following dependencies will be automatically installed with `mcartest`:
 - `openpyxl>=3.0.0`
 - `pandas>=1.3.0`
 - `scipy>=1.5.0`
+- `tqdm>=4.62.01`
 
 ## 💾 Installation
 
